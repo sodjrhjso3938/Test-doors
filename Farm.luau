@@ -1,5 +1,5 @@
 while not game:IsLoaded() do task.wait(1) end
-print("Abysall Hub Farm - Стабильная версия")
+print("Abysall Hub Farm - Умный облет (A* Pathfinding, Speed 20)")
 
 local Services = setmetatable({}, {
 	__index = function(self, Key) return game:GetService(Key) end
@@ -33,7 +33,95 @@ pcall(function() fireproximityprompt(Services.Workspace:FindFirstChild("SkipProm
 pcall(function() Services.Workspace:FindFirstChild("Luggage_Cart_Crouch", true):Destroy() end)
 
 -- ==========================================
--- ПРОСТОЙ И НАДЕЖНЫЙ ПОЛЕТ (БЕЗ ОШИБОК)
+-- АЛГОРИТМ ПОИСКА ПУТИ (A*)
+-- ==========================================
+local function FindPath(StartPos, EndPos)
+	local Path = {}
+	local GridStep = 4 -- Шаг сетки (4 стада)
+	local MaxNodes = 1500 -- Ограничение памяти
+
+	local function ToGrid(V) return Vector3.new(math.round(V.X/GridStep)*GridStep, math.round(V.Y/GridStep)*GridStep, math.round(V.Z/GridStep)*GridStep) end
+	local startNode = ToGrid(StartPos)
+	local endNode = ToGrid(EndPos)
+
+	local RayParams = RaycastParams.new()
+	RayParams.FilterType = Enum.RaycastFilterType.Exclude
+	RayParams.FilterDescendantsInstances = {LocalPlayer.Character}
+
+	local function IsWalkable(Pos)
+		-- Проверяем, есть ли стены в этой точке
+		local CheckPart = Services.Workspace:FindPartOnRay(Ray.new(Pos + Vector3.new(0, 3, 0), Vector3.new(0, -6, 0)), LocalPlayer.Character)
+		if not CheckPart then return false end
+		local Hit = Services.Workspace:Spherecast(Pos, 2, Vector3.new(0, 0, 0), RayParams)
+		return Hit == nil
+	end
+
+	local OpenSet = { startNode }
+	local CameFrom = {}
+	local GScore = { [startNode] = 0 }
+	local FScore = { [startNode] = (StartPos - EndPos).Magnitude }
+	
+	local Neighbors = {
+		Vector3.new(GridStep, 0, 0), Vector3.new(-GridStep, 0, 0),
+		Vector3.new(0, 0, GridStep), Vector3.new(0, 0, -GridStep),
+		Vector3.new(GridStep, 0, GridStep), Vector3.new(-GridStep, 0, -GridStep),
+		Vector3.new(GridStep, 0, -GridStep), Vector3.new(-GridStep, 0, GridStep)
+	}
+
+	local Iterations = 0
+	while #OpenSet > 0 and Iterations < MaxNodes do
+		Iterations += 1
+		
+		-- Ищем узел с наименьшим FScore
+		local Current = OpenSet[1]
+		local LowestF = FScore[Current] or math.huge
+		local CurrentIndex = 1
+		
+		for i, Node in ipairs(OpenSet) do
+			if (FScore[Node] or math.huge) < LowestF then
+				LowestF = FScore[Node]
+				Current = Node
+				CurrentIndex = i
+			end
+		end
+		
+		if (Current - endNode).Magnitude < GridStep * 1.5 then
+			-- Путь найден!
+			local PathNode = Current
+			table.insert(Path, 1, EndPos)
+			while CameFrom[PathNode] do
+				table.insert(Path, 1, PathNode)
+				PathNode = CameFrom[PathNode]
+			end
+			return Path
+		end
+		
+		table.remove(OpenSet, CurrentIndex)
+		
+		for _, Offset in ipairs(Neighbors) do
+			local Neighbor = Current + Offset
+			local TentativeG = (GScore[Current] or 0) + Offset.Magnitude
+			
+			if TentativeG < (GScore[Neighbor] or math.huge) then
+				if IsWalkable(Neighbor) then
+					CameFrom[Neighbor] = Current
+					GScore[Neighbor] = TentativeG
+					FScore[Neighbor] = TentativeG + (Neighbor - endNode).Magnitude
+					
+					if not table.find(OpenSet, Neighbor) then
+						table.insert(OpenSet, Neighbor)
+					end
+				end
+			end
+		end
+	end
+	
+	-- Если путь не найден, летим напрямую
+	return { EndPos }
+end
+
+-- ==========================================
+-- ПОЛЕТ ПО НАЙДЕННОМУ ПУТИ
 -- ==========================================
 local function FlyTo(TargetPos)
 	local Char = LocalPlayer.Character
@@ -42,48 +130,45 @@ local function FlyTo(TargetPos)
 	local Hum = Char:FindFirstChild("Humanoid")
 	if not HRP or not Hum or Hum.Health <= 0 then return false end
 
+	local Path = FindPath(HRP.Position, TargetPos)
 	local OldGravity = Services.Workspace.Gravity
 	Services.Workspace.Gravity = 0
-
-	local StartPos = HRP.Position
-	local Distance = (TargetPos - StartPos).Magnitude
-	local Speed = 25 -- Безопасная скорость
-	local Duration = Distance / Speed
-	local TimeElapsed = 0
-	local Finished = false
-
-	local Conn
-	Conn = Services.RunService.RenderStepped:Connect(function(Delta)
-		if not HRP.Parent or Hum.Health <= 0 then Finished = true return end
-		
-		TimeElapsed += Delta
-		local Alpha = math.clamp(TimeElapsed / Duration, 0, 1)
-		
-		-- Включаем Noclip на время полета
-		for _, P in pairs(Char:GetDescendants()) do
-			if P:IsA("BasePart") then P.CanCollide = false end
-		end
-		
-		-- Плавно летим по прямой
-		HRP.CFrame = CFrame.new(StartPos:Lerp(TargetPos, Alpha))
-		HRP.AssemblyLinearVelocity = Vector3.zero
-		
-		if Alpha >= 1 then
-			Finished = true
-			Conn:Disconnect()
-		end
-	end)
-
-	local Timeout = Duration + 3
-	while not Finished and Timeout > 0 do
-		task.wait(0.05)
-		Timeout -= 0.05
+	
+	-- Отключаем коллизию на время полета, чтобы A* не спотыкался о мелкий мусор (но он летит по воздуху, а не сквозь стены)
+	for _, P in pairs(Char:GetDescendants()) do
+		if P:IsA("BasePart") then P.CanCollide = false end
 	end
 
-	if Conn.Connected then Conn:Disconnect() end
+	for i = 1, #Path do
+		local TargetNode = Path[i]
+		local Speed = 20 -- ТВОЯ СКОРОСТЬ
+		local Finished = false
+		
+		local Conn
+		Conn = Services.RunService.RenderStepped:Connect(function(Delta)
+			if not HRP.Parent or Hum.Health <= 0 then Finished = true return end
+			
+			local Direction = (TargetNode - HRP.Position)
+			if Direction.Magnitude < 2 then
+				Finished = true
+				Conn:Disconnect()
+				return
+			end
+			
+			HRP.CFrame = CFrame.new(HRP.Position + Direction.Unit * Speed * Delta)
+			HRP.AssemblyLinearVelocity = Vector3.zero
+		end)
+		
+		local Timeout = 10
+		while not Finished and Conn.Connected and Timeout > 0 do
+			task.wait(0.05)
+			Timeout -= 0.05
+		end
+		
+		if Conn.Connected then Conn:Disconnect() end
+	end
+
 	Services.Workspace.Gravity = OldGravity
-	
-	-- Возвращаем коллизию ногам, чтобы не провалиться под пол
 	for _, P in pairs(Char:GetDescendants()) do
 		if P:IsA("BasePart") and (P.Name == "LeftFoot" or P.Name == "RightFoot" or P.Name == "LeftLeg" or P.Name == "RightLeg") then
 			P.CanCollide = true
@@ -110,12 +195,9 @@ local function ProcessRoom(RoomIndex)
 	local DoorModel = Room:FindFirstChild("Door")
 	if not DoorModel then return true end
 
-	-- Берем позицию ТОЛЬКО у детали, игнорируя модель
 	local DoorPart = DoorModel:FindFirstChild("Door")
 	local DoorPos = DoorPart and DoorPart.Position or DoorModel:GetPivot().Position
-	
 	local LockPart = DoorModel:FindFirstChild("Lock")
-	if LockPart and not LockPart:IsA("BasePart") then LockPart = nil end
 	
 	if LockPart then
 		SendCaption("Комната " .. RoomIndex .. ": Ищу ключ...")
