@@ -1,5 +1,5 @@
 while not game:IsLoaded() do task.wait(1) end
-print("Abysall Hub Farm - Поиск дверей по позиции (До 5-й двери)")
+print("Abysall Hub Farm - Исправлена структура Model.Door")
 
 local Services = setmetatable({}, {
 	__index = function(self, Key) return game:GetService(Key) end
@@ -20,9 +20,7 @@ local function SendCaption(Text)
 	print("[Farm]: " .. Text)
 end
 
-while #CurrentRooms:GetChildren() < 1 or not LocalPlayer.Character do
-	task.wait(1)
-end
+while #CurrentRooms:GetChildren() < 1 or not LocalPlayer.Character do task.wait(1) end
 
 local MainUI = LocalPlayer.PlayerGui:WaitForChild("MainUI", 9e9)
 if MainUI:FindFirstChild("ItemShop") then
@@ -35,7 +33,7 @@ pcall(function() fireproximityprompt(Services.Workspace:FindFirstChild("SkipProm
 pcall(function() Services.Workspace:FindFirstChild("Luggage_Cart_Crouch", true):Destroy() end)
 
 -- ==========================================
--- ПЛАВНЫЙ ПОЛЕТ С ОБЛЕТОМ И NOCLIP
+-- ПОЛЕТ
 -- ==========================================
 local function FlyTo(TargetPos)
 	local Char = LocalPlayer.Character
@@ -49,7 +47,7 @@ local function FlyTo(TargetPos)
 
 	local StartPos = HRP.Position
 	local CurrentPos = StartPos
-	local BaseSpeed = 30
+	local BaseSpeed = 35
 	local Finished = false
 	local StuckTime = 0
 	
@@ -59,10 +57,7 @@ local function FlyTo(TargetPos)
 	
 	local Conn
 	Conn = Services.RunService.RenderStepped:Connect(function(Delta)
-		if not HRP.Parent or Hum.Health <= 0 then
-			Finished = true
-			return
-		end
+		if not HRP.Parent or Hum.Health <= 0 then Finished = true return end
 
 		if (HRP.Position - CurrentPos).Magnitude < 0.5 and not Finished then
 			StuckTime += Delta
@@ -77,7 +72,7 @@ local function FlyTo(TargetPos)
 		end
 
 		local Direction = (TargetPos - HRP.Position)
-		if Direction.Magnitude < 3 then
+		if Direction.Magnitude < 4 then -- Если долетели
 			Finished = true
 			Conn:Disconnect()
 			return
@@ -86,13 +81,10 @@ local function FlyTo(TargetPos)
 
 		local Ray = Services.Workspace:Raycast(HRP.Position, Direction * 6, RayParams)
 		local Speed = BaseSpeed
-
 		if Ray then
-			Speed = 8
+			Speed = 10 
 			local Right = Direction:Cross(Vector3.yAxis).Unit
 			Direction = (Direction + Right * 1.0).Unit
-		elseif StuckTime > 0.2 then
-			Speed = 15
 		end
 
 		HRP.CFrame = HRP.CFrame + (Direction * (Speed * Delta))
@@ -106,7 +98,6 @@ local function FlyTo(TargetPos)
 	end
 
 	if Conn.Connected then Conn:Disconnect() end
-
 	Services.Workspace.Gravity = OldGravity
 	for _, P in pairs(Char:GetDescendants()) do
 		if P:IsA("BasePart") and (P.Name == "LeftFoot" or P.Name == "RightFoot" or P.Name == "LeftLeg" or P.Name == "RightLeg") then
@@ -118,63 +109,42 @@ local function FlyTo(TargetPos)
 end
 
 -- ==========================================
--- ПОИСК ДВЕРИ (БЕЗ ЖЕСТКОГО ИНДЕКСА)
+-- ГЛАВНАЯ ЛОГИКА (С учетом Model.Door)
 -- ==========================================
-local function FindNextDoor()
-	local NearestDoor = nil
-	local ShortestDist = math.huge
-	local HRP = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-	if not HRP then return nil, nil end
-
-	-- Ищем все двери во всех комнатах
-	for _, room in pairs(CurrentRooms:GetChildren()) do
-		local door = room:FindFirstChild("Door")
-		if door and door:IsA("Model") then
-			-- Проверяем, не открыта ли дверь (если замок есть, значит закрыта)
-			local isLocked = door:FindFirstChild("Lock") ~= nil
-			local hasSwitch = room:FindFirstChild("Lever", true) or room:FindFirstChild("Button", true)
-			
-			-- Если у двери есть замок или переключатель, она ещё не пройдена
-			if isLocked or hasSwitch then
-				local dist = (HRP.Position - door.Position).Magnitude
-				if dist < ShortestDist then
-					ShortestDist = dist
-					NearestDoor = door
-				end
-			end
-		end
-	end
-	return NearestDoor, ShortestDist
-end
-
--- ==========================================
--- ОТКРЫТИЕ БЛИЖАЙШЕЙ ДВЕРИ
--- ==========================================
-local function OpenNearestDoor()
-	local Door, Dist = FindNextDoor()
-	if not Door then
-		return false
+local function ProcessRoom(RoomIndex)
+	local Timeout = 20
+	while not CurrentRooms:FindFirstChild(tostring(RoomIndex)) and Timeout > 0 do
+		if not LocalPlayer.Character or LocalPlayer.Character.Humanoid.Health <= 0 then return false end
+		task.wait(0.5)
+		Timeout -= 0.5
 	end
 
-	local Room = Door.Parent
-	SendCaption("Найдена дверь в комнате " .. Room.Name .. " (дист: " .. math.floor(Dist) .. ")")
+	local Room = CurrentRooms:FindFirstChild(tostring(RoomIndex))
+	if not Room then return false end
 
-	pcall(function()
-		for _, Object in pairs(Room:GetDescendants()) do
-			if Object.Name == "Potted_Plant" and Object:FindFirstChild("Collision") then
-				Object.Collision.CanCollide = false
-			end
-		end
-	end)
+	-- ВАЖНО: Ищем Модель Door
+	local DoorModel = Room:FindFirstChild("Door")
+	if not DoorModel then 
+		SendCaption("Модель Door не найдена в комнате " .. RoomIndex)
+		return true -- Пропускаем комнату
+	end
 
-	if Door:FindFirstChild("Lock") then
-		pcall(function() Door.Lock.CanCollide = false end)
+	-- Внутри Модели Door ищем саму дверь (Part) и замок (Lock)
+	local DoorPart = DoorModel:FindFirstChild("Door") or DoorModel:FindFirstChildWhichIsA("BasePart")
+	local LockPart = DoorModel:FindFirstChild("Lock")
+	
+	-- Если дверь заперта на ключ (есть Lock)
+	if LockPart then
+		SendCaption("Комната " .. RoomIndex .. ": Дверь заперта, ищу ключ...")
+		if LockPart.CanCollide then LockPart.CanCollide = false end
 		
 		local Key = Room:FindFirstChild("KeyObtain", true)
+		
+		-- Ищем в ящиках
 		if not Key then
 			for _, obj in pairs(Room:GetDescendants()) do
 				if obj.Name == "Drawer" and obj:FindFirstChildWhichIsA("ProximityPrompt", true) then
-					if not FlyTo(obj.Position) then return false end
+					FlyTo(obj.Position)
 					pcall(function() fireproximityprompt(obj:FindFirstChildWhichIsA("ProximityPrompt", true)) end)
 					task.wait(0.5)
 					Key = Room:FindFirstChild("KeyObtain", true)
@@ -183,76 +153,77 @@ local function OpenNearestDoor()
 			end
 		end
 		
+		-- Берем ключ
 		if Key and Key:FindFirstChild("Hitbox") then
-			SendCaption("Беру ключ...")
-			if not FlyTo(Key.Hitbox.Position) then return false end
+			SendCaption("Комната " .. RoomIndex .. ": Беру ключ...")
+			FlyTo(Key.Hitbox.Position)
 			pcall(function() fireproximityprompt(Key:FindFirstChild("ModulePrompt", true)) end)
 			task.wait(0.5)
 		end
 		
-		SendCaption("Открываю дверь...")
-		if not FlyTo(Door.Lock.Position) then return false end
-		pcall(function() fireproximityprompt(Door:FindFirstChild("UnlockPrompt", true)) end)
+		-- Летим к замку
+		SendCaption("Комната " .. RoomIndex .. ": Открываю замок...")
+		FlyTo(LockPart.Position)
+		local UnlockPrompt = DoorModel:FindFirstChild("UnlockPrompt", true) or Room:FindFirstChild("UnlockPrompt", true)
+		if UnlockPrompt then
+			pcall(function() fireproximityprompt(UnlockPrompt) end)
+		end
 	else
+		-- Дверь без замка (просто кнопка или рычаг)
 		local Switch = Room:FindFirstChild("Lever", true) or Room:FindFirstChild("Button", true)
 		if Switch then
-			if not FlyTo(Switch.Position) then return false end
+			FlyTo(Switch.Position)
 			pcall(function() fireproximityprompt(Switch:FindFirstChildWhichIsA("ProximityPrompt", true)) end)
-		else
-			if not FlyTo(Door.Position) then return false end
+		elseif DoorPart then
+			FlyTo(DoorPart.Position)
+			local UnlockPrompt = DoorModel:FindFirstChild("UnlockPrompt", true) or Room:FindFirstChild("UnlockPrompt", true)
+			if UnlockPrompt then
+				pcall(function() fireproximityprompt(UnlockPrompt) end)
+			end
 		end
 	end
+	
 	return true
 end
 
 -- ==========================================
--- ГЛАВНЫЙ ЦИКЛ (ДО 5 ДВЕРЕЙ)
+-- ЦИКЛ
 -- ==========================================
 while task.wait(1) do
-	if not LocalPlayer.Character or not LocalPlayer.Character:FindFirstChild("Humanoid") then
-		continue
-	end
+	if not LocalPlayer.Character or not LocalPlayer.Character:FindFirstChild("Humanoid") then continue end
 	local Hum = LocalPlayer.Character.Humanoid
 	
 	if Hum.Health > 0 then
 		SendCaption("Старт фарма...")
+		local Success = true
 		
-		-- Проходим 5 дверей (Ресепшн + 4 двери)
-		for i = 1, 5 do
-			if Hum.Health <= 0 then break end
+		for RoomIndex = 0, 4 do
+			if Hum.Health <= 0 then Success = false break end
 			
-			SendCaption("Ищу дверь " .. i .. "/5...")
-			
-			-- Пытаемся открыть ближайшую дверь
-			local Success = OpenNearestDoor()
-			
-			if not Success then
-				SendCaption("Не могу найти дверь! Жду...")
-				task.wait(3)
-			else
-				SendCaption("Дверь " .. i .. " открыта!")
-				-- Ждем, чтобы дверь открылась и прогрузилась следующая комната
-				task.wait(2.5)
+			if not ProcessRoom(RoomIndex) then
+				Success = false
+				break
 			end
+			task.wait(2)
 		end
 		
-		if Hum.Health > 0 then
-			SendCaption("Прошел 5 дверей! Умираю...")
-			task.wait(2)
+		if Success and Hum.Health > 0 then
+			SendCaption("Дошел до 5-й двери! Умираю...")
+			task.wait(1)
 			Hum.Health = 0
+		else
+			SendCaption("Погиб! Рестарт...")
 		end
 	end
 	
-	SendCaption("Ожидание респавна...")
+	SendCaption("Ждем респавн...")
 	pcall(function() RemotesFolder.Lobby:FireServer() end)
 	
 	local RespawnTimeout = 60
 	while RespawnTimeout > 0 do
 		task.wait(1)
 		RespawnTimeout -= 1
-		if LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("Humanoid") and LocalPlayer.Character.Humanoid.Health > 0 then
-			break
-		end
+		if LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("Humanoid") and LocalPlayer.Character.Humanoid.Health > 0 then break end
 	end
 	task.wait(5)
 end
