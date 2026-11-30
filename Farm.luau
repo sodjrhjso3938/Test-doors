@@ -1,5 +1,5 @@
 while not game:IsLoaded() do task.wait(1) end
-print("Abysall Hub Farm - Плавный облет препятствий")
+print("Abysall Hub Farm - Стабильная версия")
 
 local Services = setmetatable({}, {
 	__index = function(self, Key) return game:GetService(Key) end
@@ -17,6 +17,7 @@ local function SendCaption(Text)
 			RemotesFolder.CaptionClient:Fire("[Farm] " .. Text)
 		end
 	end)
+	print("[Farm]: " .. Text)
 end
 
 while #CurrentRooms:GetChildren() < 1 or not LocalPlayer.Character do task.wait(1) end
@@ -32,7 +33,7 @@ pcall(function() fireproximityprompt(Services.Workspace:FindFirstChild("SkipProm
 pcall(function() Services.Workspace:FindFirstChild("Luggage_Cart_Crouch", true):Destroy() end)
 
 -- ==========================================
--- ПОЛЕТ С ФИЗИЧЕСКИМ ОБЛЕТОМ СТЕН
+-- ПРОСТОЙ И НАДЕЖНЫЙ ПОЛЕТ (БЕЗ ОШИБОК)
 -- ==========================================
 local function FlyTo(TargetPos)
 	local Char = LocalPlayer.Character
@@ -44,60 +45,45 @@ local function FlyTo(TargetPos)
 	local OldGravity = Services.Workspace.Gravity
 	Services.Workspace.Gravity = 0
 
-	local BaseSpeed = 18 -- Безопасная скорость
+	local StartPos = HRP.Position
+	local Distance = (TargetPos - StartPos).Magnitude
+	local Speed = 25 -- Безопасная скорость
+	local Duration = Distance / Speed
+	local TimeElapsed = 0
 	local Finished = false
-	
-	local RayParams = RaycastParams.new()
-	RayParams.FilterType = Enum.RaycastFilterType.Exclude
-	RayParams.FilterDescendantsInstances = {Char, Services.Workspace:FindFirstChild("Drops")}
-	
+
 	local Conn
 	Conn = Services.RunService.RenderStepped:Connect(function(Delta)
 		if not HRP.Parent or Hum.Health <= 0 then Finished = true return end
-
-		local Direction = (TargetPos - HRP.Position)
-		if Direction.Magnitude < 4 then
+		
+		TimeElapsed += Delta
+		local Alpha = math.clamp(TimeElapsed / Duration, 0, 1)
+		
+		-- Включаем Noclip на время полета
+		for _, P in pairs(Char:GetDescendants()) do
+			if P:IsA("BasePart") then P.CanCollide = false end
+		end
+		
+		-- Плавно летим по прямой
+		HRP.CFrame = CFrame.new(StartPos:Lerp(TargetPos, Alpha))
+		HRP.AssemblyLinearVelocity = Vector3.zero
+		
+		if Alpha >= 1 then
 			Finished = true
 			Conn:Disconnect()
-			return
 		end
-		Direction = Direction.Unit
-
-		-- Сканируем стены вокруг (вперед, вправо, влево)
-		local RayForward = Services.Workspace:Raycast(HRP.Position, Direction * 6, RayParams)
-		local RayRight = Services.Workspace:Raycast(HRP.Position, Direction:Cross(Vector3.yAxis).Unit * 6, RayParams)
-		local RayLeft = Services.Workspace:Raycast(HRP.Position, Direction:Cross(-Vector3.yAxis).Unit * 6, RayParams)
-
-		local MoveDir = Direction
-		local Speed = BaseSpeed
-
-		if RayForward then
-			-- Впереди стена! Ищем, куда свернуть (влево или вправо)
-			Speed = 10
-			if not RayRight and RayLeft then
-				-- Слева есть место, уходим влево
-				MoveDir = (Direction + Direction:Cross(Vector3.yAxis).Unit * -1.5).Unit
-			elseif not RayLeft and RayRight then
-				-- Справа есть место, уходим вправо
-				MoveDir = (Direction + Direction:Cross(Vector3.yAxis).Unit * 1.5).Unit
-			else
-				-- Ступор, если стена прямо и по бокам, просто летим вбок
-				MoveDir = Direction:Cross(Vector3.yAxis).Unit
-			end
-		end
-
-		HRP.CFrame = HRP.CFrame + (MoveDir * (Speed * Delta))
-		HRP.AssemblyLinearVelocity = Vector3.zero
 	end)
 
-	local Timeout = 25
-	while not Finished and Conn.Connected and Timeout > 0 do
+	local Timeout = Duration + 3
+	while not Finished and Timeout > 0 do
 		task.wait(0.05)
 		Timeout -= 0.05
 	end
 
 	if Conn.Connected then Conn:Disconnect() end
 	Services.Workspace.Gravity = OldGravity
+	
+	-- Возвращаем коллизию ногам, чтобы не провалиться под пол
 	for _, P in pairs(Char:GetDescendants()) do
 		if P:IsA("BasePart") and (P.Name == "LeftFoot" or P.Name == "RightFoot" or P.Name == "LeftLeg" or P.Name == "RightLeg") then
 			P.CanCollide = true
@@ -124,10 +110,12 @@ local function ProcessRoom(RoomIndex)
 	local DoorModel = Room:FindFirstChild("Door")
 	if not DoorModel then return true end
 
-	-- Берем позицию самой двери, а не модели, чтобы точнее целиться
-	local DoorPart = DoorModel:FindFirstChild("Door") or DoorModel:FindFirstChildWhichIsA("BasePart")
+	-- Берем позицию ТОЛЬКО у детали, игнорируя модель
+	local DoorPart = DoorModel:FindFirstChild("Door")
 	local DoorPos = DoorPart and DoorPart.Position or DoorModel:GetPivot().Position
+	
 	local LockPart = DoorModel:FindFirstChild("Lock")
+	if LockPart and not LockPart:IsA("BasePart") then LockPart = nil end
 	
 	if LockPart then
 		SendCaption("Комната " .. RoomIndex .. ": Ищу ключ...")
