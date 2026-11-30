@@ -1,6 +1,5 @@
--- Скрипт написан на основе оригинального DeathFarm от Abysall Hub
 while not game:IsLoaded() do task.wait(1) end
-print("Abysall Hub Farm - Скрипт запущен (До 5-й двери)")
+print("Abysall Hub Farm - Плавный полет с облетом (До 5-й двери)")
 
 local Services = setmetatable({}, {
 	__index = function(self, Key) return game:GetService(Key) end
@@ -9,9 +8,7 @@ local Services = setmetatable({}, {
 local LocalPlayer = Services.Players.LocalPlayer
 local RemotesFolder = Services.ReplicatedStorage:FindFirstChild("RemotesFolder")
 local CurrentRooms = Services.Workspace:FindFirstChild("CurrentRooms")
-local GameData = Services.ReplicatedStorage:FindFirstChild("GameData")
 
--- Функция для уведомлений в игре (безопасная)
 local function SendCaption(Text)
 	if firesignal and RemotesFolder:FindFirstChild("Caption") then
 		firesignal(RemotesFolder.Caption.OnClientEvent, "[Farm] " .. Text)
@@ -21,7 +18,6 @@ local function SendCaption(Text)
 	print("[Farm]: " .. Text)
 end
 
--- Ждём загрузки
 while #CurrentRooms:GetChildren() < 1 or not LocalPlayer.Character do
 	task.wait(1)
 end
@@ -40,30 +36,99 @@ pcall(function()
 	Services.Workspace:FindFirstChild("Luggage_Cart_Crouch", true):Destroy()
 end)
 
--- Оригинальная функция ходьбы от Abysall (без жестких телепортов)
-local function WalkPosition(TargetPosition)
-	local RootPart = LocalPlayer.Character:WaitForChild("HumanoidRootPart", 9e9)
-	local Humanoid = LocalPlayer.Character:WaitForChild("Humanoid", 9e9)
+-- ==========================================
+-- ПЛАВНЫЙ ПОЛЕТ С ОБЛЕТОМ ПРЕПЯТСТВИЙ
+-- ==========================================
+local function FlyTo(TargetPos)
+	local Char = LocalPlayer.Character
+	if not Char then return end
+	local HRP = Char:FindFirstChild("HumanoidRootPart")
+	local Hum = Char:FindFirstChild("Humanoid")
+	if not HRP or not Hum then return end
 
+	-- Отключаем гравитацию, чтобы не падать
+	local OldGravity = Services.Workspace.Gravity
+	Services.Workspace.Gravity = 0
+
+	local StartPos = HRP.Position
+	local CurrentPos = StartPos
+	local BaseSpeed = 25 -- Обычная скорость полета
+	local Distance = (TargetPos - StartPos).Magnitude
+	
 	local Finished = false
-	local Connection = Services.RunService.RenderStepped:Connect(function()
-		Humanoid:MoveTo(TargetPosition)
-		if LocalPlayer:DistanceFromCharacter(TargetPosition) < 6 then
-			Finished = true
+	local StuckTime = 0
+	local RayParams = RaycastParams.new()
+	RayParams.FilterType = Enum.RaycastFilterType.Exclude
+	RayParams.FilterDescendantsInstances = {Char, Services.Workspace:FindFirstChild("Drops")}
+	
+	local Conn
+	Conn = Services.RunService.RenderStepped:Connect(function(Delta)
+		if not HRP.Parent then Conn:Disconnect() return end
+
+		-- 1. Проверяем, не застряли ли мы (не двигаемся)
+		if (HRP.Position - CurrentPos).Magnitude < 0.5 and not Finished then
+			StuckTime += Delta
+			-- Если застряли дольше 0.3 секунды, включаем Noclip (проходим сквозь стену)
+			if StuckTime > 0.3 then
+				for _, P in pairs(Char:GetDescendants()) do
+					if P:IsA("BasePart") then P.CanCollide = false end
+				end
+			end
+		else
+			StuckTime = 0
+			CurrentPos = HRP.Position
 		end
+
+		-- 2. Считаем направление к цели
+		local Direction = (TargetPos - HRP.Position)
+		local DistToGoal = Direction.Magnitude
+		if DistToGoal < 3 then
+			Finished = true
+			Conn:Disconnect()
+			return
+		end
+		Direction = Direction.Unit
+
+		-- 3. Проверяем, есть ли стена впереди (Raycast)
+		local Ray = Services.Workspace:Raycast(HRP.Position, Direction * 5, RayParams)
+		local Speed = BaseSpeed
+
+		if Ray then
+			-- Если впереди стена, сильно замедляемся
+			Speed = 5 
+			-- И пытаемся облететь её (сдвигаем направление вбок)
+			local Right = Direction:Cross(Vector3.yAxis).Unit
+			Direction = (Direction + Right * 0.8).Unit -- Плавный обход
+		elseif StuckTime > 0.3 then
+			-- Если мы застряли и включили Noclip, летим медленно напрямую
+			Speed = 10
+		end
+
+		-- 4. Двигаем персонажа плавно (без телепортов)
+		local MoveStep = Direction * (Speed * Delta)
+		HRP.CFrame = HRP.CFrame + MoveStep
+		HRP.AssemblyLinearVelocity = Vector3.zero
 	end)
 
-	while task.wait() do
-		if Finished then
-			Connection:Disconnect()
-			break
+	-- Ждём окончания
+	while not Finished and Conn.Connected do
+		task.wait(0.05)
+		-- Защита от вечного полета (если он вообще никуда не летит)
+		if not HRP.Parent then break end
+	end
+
+	if Conn.Connected then Conn:Disconnect() end
+
+	-- Возвращаем гравитацию и коллизию
+	Services.Workspace.Gravity = OldGravity
+	for _, P in pairs(Char:GetDescendants()) do
+		if P:IsA("BasePart") and (P.Name == "LeftFoot" or P.Name == "RightFoot" or P.Name == "LeftLeg" or P.Name == "RightLeg") then
+			P.CanCollide = true
 		end
 	end
-	task.wait(0.5) -- Небольшая пауза, чтобы игра успела прогрузить
-	return true
+	task.wait(0.2)
 end
 
--- Убираем коллизию у цветка в первой комнате
 pcall(function()
 	for _, Object in pairs(CurrentRooms["0"].Assets:GetChildren()) do
 		if Object.Name == "Potted_Plant" then
@@ -72,13 +137,10 @@ pcall(function()
 	end
 end)
 
--- Главный цикл (проходим комнаты 0, 1, 2, 3, 4 - это и есть 1-5 двери)
 local TARGET_ROOM = 4 
-
 SendCaption("Начинаю путь до 5-й двери...")
 
 for RoomIndex = 0, TARGET_ROOM do
-	-- Ждём, пока комната прогрузится в игре
 	local Timeout = 30
 	while not CurrentRooms:FindFirstChild(tostring(RoomIndex)) and Timeout > 0 do
 		task.wait(0.5)
@@ -95,21 +157,17 @@ for RoomIndex = 0, TARGET_ROOM do
 	if Door then
 		SendCaption("Прохожу дверь " .. (RoomIndex + 1))
 		
-		-- Если дверь с замком
 		if Door:FindFirstChild("Lock") then
 			Door.Lock.CanCollide = false
 			
-			-- Ищем ключ
 			local Key = Room:FindFirstChild("KeyObtain", true)
 			
-			-- Если ключ в ящике (часто бывает на 5-й двери)
+			-- Если ключ в ящике
 			if not Key then
 				for _, obj in pairs(Room:GetDescendants()) do
 					if obj.Name == "Drawer" and obj:FindFirstChildWhichIsA("ProximityPrompt", true) then
-						WalkPosition(obj.Position)
-						pcall(function()
-							fireproximityprompt(obj:FindFirstChildWhichIsA("ProximityPrompt", true))
-						end)
+						FlyTo(obj.Position)
+						pcall(function() fireproximityprompt(obj:FindFirstChildWhichIsA("ProximityPrompt", true)) end)
 						task.wait(0.5)
 						Key = Room:FindFirstChild("KeyObtain", true)
 						if Key then break end
@@ -117,49 +175,36 @@ for RoomIndex = 0, TARGET_ROOM do
 				end
 			end
 			
-			-- Идём к ключу
+			-- Летим к ключу
 			if Key and Key:FindFirstChild("Hitbox") then
-				WalkPosition(Key.Hitbox.Position)
-				pcall(function()
-					fireproximityprompt(Key:FindFirstChild("ModulePrompt", true))
-				end)
+				FlyTo(Key.Hitbox.Position)
+				pcall(function() fireproximityprompt(Key:FindFirstChild("ModulePrompt", true)) end)
 				task.wait(0.5)
 			end
 			
-			-- Идём к замку и открываем
+			-- Летим к замку
 			Door.Lock.CanCollide = false
-			WalkPosition(Door.Lock.Position)
-			pcall(function()
-				fireproximityprompt(Door:FindFirstChild("UnlockPrompt", true))
-			end)
+			FlyTo(Door.Lock.Position)
+			pcall(function() fireproximityprompt(Door:FindFirstChild("UnlockPrompt", true)) end)
 		else
-			-- Простая дверь (рычаг/кнопка)
 			local Switch = Room:FindFirstChild("Lever", true) or Room:FindFirstChild("Button", true)
 			if Switch then
-				WalkPosition(Switch.Position)
-				pcall(function()
-					fireproximityprompt(Switch:FindFirstChildWhichIsA("ProximityPrompt", true))
-				end)
+				FlyTo(Switch.Position)
+				pcall(function() fireproximityprompt(Switch:FindFirstChildWhichIsA("ProximityPrompt", true)) end)
 			else
-				WalkPosition(Door.Position)
+				FlyTo(Door.Position)
 			end
 		end
 	end
 	
-	task.wait(1) -- Пауза между дверями
+	task.wait(0.5)
 end
 
--- Смерть на 5-й двери
 SendCaption("Долетел до 5-й двери! Умираю...")
 task.wait(2)
 
-local Humanoid = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("Humanoid")
-if Humanoid then
-	Humanoid.Health = 0
-end
+local Hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("Humanoid")
+if Hum then Hum.Health = 0 end
 
--- Автоматический перезаход в лобби (если поддерживается)
 task.wait(3)
-pcall(function()
-	RemotesFolder.Lobby:FireServer()
-end)
+pcall(function() RemotesFolder.Lobby:FireServer() end)
