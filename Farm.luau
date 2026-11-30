@@ -2,347 +2,426 @@ while not game:IsLoaded() do
 	task.wait(1)
 end
 
-print("Doors Farm - Fly to Door 5 with Path Logic")
+print("Doors Farm - A* Fly to Door 5")
 
 local Services = setmetatable({}, {
-	__index = function(self, Key)
-		return game:GetService(Key)
-	end
+	__index = function(self, Key) return game:GetService(Key) end
 })
 
 local QueueTeleport = queue_on_teleport or queueonteleport
-local FarmURL = "https://raw.githubusercontent.com/sodjrhjso3938/Test-doors/refs/heads/main/Farm.luau"
-
 local TeleportCode = [==[
 	loadstring(game:HttpGet("https://raw.githubusercontent.com/sodjrhjso3938/Test-doors/refs/heads/main/Farm.luau"))()
 ]==]
 
-local LocalPlayer = Services.Players.LocalPlayer
-local RemotesFolder = Services.ReplicatedStorage:FindFirstChild("RemotesFolder")
-local CurrentRooms = Services.Workspace:FindFirstChild("CurrentRooms")
-local GameData = Services.ReplicatedStorage:FindFirstChild("GameData")
-local LatestRoom = GameData and GameData:FindFirstChild("LatestRoom")
+local LP = Services.Players.LocalPlayer
+local RF = Services.ReplicatedStorage:FindFirstChild("RemotesFolder")
+local CR = Services.Workspace:FindFirstChild("CurrentRooms")
+local GD = Services.ReplicatedStorage:FindFirstChild("GameData")
+local LatestRoom = GD and GD:FindFirstChild("LatestRoom")
 
-local TARGET_DOOR = 5          -- до какой двери летим (5-я)
-local FLY_SPEED = 120          -- скорость полёта (стадов)
-local SHOW_PATH = true         -- визуализация маршрута
+local TARGET_DOOR   = 5
+local FLY_SPEED     = 100
+local GRID_STEP     = 4      -- шаг сетки A* (меньше = точнее, но медленнее)
+local MAX_GRID_DIST = 60     -- макс. дистанция поиска
+local SHOW_PATH     = true
+local VIZ_LIFETIME  = 15
 
-local function SendCaption(Text)
-	if firesignal then
-		firesignal(RemotesFolder.Caption.OnClientEvent, "[Farm] " .. Text)
-	else
-		RemotesFolder.CaptionClient:Fire("[Farm] " .. Text)
-	end
+local function Caption(t)
+	if firesignal then firesignal(RF.Caption.OnClientEvent, "[Farm] "..t)
+	else RF.CaptionClient:Fire("[Farm] "..t) end
 end
 
 -- ============================================================
--- ВИЗУАЛИЗАЦИЯ ПУТИ
+-- ВИЗУАЛИЗАЦИЯ (Beam + Attachment + шар)
 -- ============================================================
-local VizFolder = Instance.new("Folder")
-VizFolder.Name = "PathViz"
-VizFolder.Parent = Services.Workspace
+local Viz = Instance.new("Folder")
+Viz.Name = "PathViz"
+Viz.Parent = Services.Workspace
 
-local function CreatePathPoint(Position, Color)
+local function VizPoint(pos, color)
 	if not SHOW_PATH then return end
-	local Part = Instance.new("Part")
-	Part.Size = Vector3.new(1.5, 1.5, 1.5)
-	Part.Shape = Enum.PartType.Ball
-	Part.Material = Enum.Material.Neon
-	Part.Color = Color or Color3.fromRGB(0, 255, 150)
-	Part.Anchored = true
-	Part.CanCollide = false
-	Part.CFrame = CFrame.new(Position)
-	Part.Parent = VizFolder
-	Services.Debris:AddItem(Part, 30)
+	local p = Instance.new("Part")
+	p.Size = Vector3.new(1.2,1.2,1.2)
+	p.Shape = Enum.PartType.Ball
+	p.Material = Enum.Material.Neon
+	p.Color = color or Color3.fromRGB(0,255,150)
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanQuery = false
+	p.CanTouch = false
+	p.CFrame = CFrame.new(pos)
+	p.Parent = Viz
+	Services.Debris:AddItem(p, VIZ_LIFETIME)
 end
 
-local function CreatePathLine(From, To, Color)
+local function VizBeam(from, to, color)
 	if not SHOW_PATH then return end
-	local Distance = (To - From).Magnitude
-	local Part = Instance.new("Part")
-	Part.Size = Vector3.new(0.15, 0.15, Distance)
-	Part.Material = Enum.Material.Neon
-	Part.Color = Color or Color3.fromRGB(0, 200, 255)
-	Part.Anchored = true
-	Part.CanCollide = false
-	Part.CFrame = CFrame.lookAt((From + To) / 2, To)
-	Part.Parent = VizFolder
-	Services.Debris:AddItem(Part, 30)
+	local a0 = Instance.new("Attachment")
+	a0.WorldPosition = from
+	a0.Parent = Viz
+
+	local a1 = Instance.new("Attachment")
+	a1.WorldPosition = to
+	a1.Parent = Viz
+
+	local beam = Instance.new("Beam")
+	beam.Attachment0 = a0
+	beam.Attachment1 = a1
+	beam.Color = ColorSequence.new(color or Color3.fromRGB(0,200,255))
+	beam.Width0 = 0.25
+	beam.Width1 = 0.25
+	beam.FaceCamera = true
+	beam.Transparency = NumberSequence.new(0.2)
+	beam.LightEmission = 1
+	beam.Parent = Viz
+
+	Services.Debris:AddItem(a0, VIZ_LIFETIME)
+	Services.Debris:AddItem(a1, VIZ_LIFETIME)
+	Services.Debris:AddItem(beam, VIZ_LIFETIME)
 end
 
-local function HighlightObject(Object, Color)
-	if not SHOW_PATH or not Object then return end
-	local Box = Instance.new("BoxHandleAdornment")
-	Box.Size = Object:GetExtentsSize()
-	Box.Adornee = Object
-	Box.AlwaysOnTop = true
-	Box.ZIndex = 5
-	Box.Transparency = 0.4
-	Box.Color3 = Color or Color3.fromRGB(255, 220, 0)
-	Box.Parent = Object
-	Services.Debris:AddItem(Box, 10)
+local function VizBox(obj, color)
+	if not SHOW_PATH or not obj then return end
+	local b = Instance.new("BoxHandleAdornment")
+	b.Size = obj:GetExtentsSize()
+	b.Adornee = obj
+	b.AlwaysOnTop = true
+	b.ZIndex = 5
+	b.Transparency = 0.35
+	b.Color3 = color or Color3.fromRGB(255,220,0)
+	b.Parent = obj
+	Services.Debris:AddItem(b, VIZ_LIFETIME)
 end
 
 -- ============================================================
--- ПОЛЁТ (телепорт-движение, а не ходьба)
+-- ПОЛЁТ (телепорт через RenderStepped)
 -- ============================================================
-local function FlyToPosition(TargetPosition, Label)
-	local Char = LocalPlayer.Character
-	if not Char then return end
-	local HRP = Char:FindFirstChild("HumanoidRootPart")
-	local Humanoid = Char:FindFirstChildOfClass("Humanoid")
-	if not HRP or not Humanoid then return end
+local function FlyTo(target)
+	local char = LP.Character
+	if not char then return false end
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if not hrp or not hum then return false end
 
-	CreatePathPoint(TargetPosition, Color3.fromRGB(255, 100, 100))
-	CreatePathLine(HRP.Position, TargetPosition)
+	local start = hrp.Position
+	local dist = (target - start).Magnitude
+	if dist < 2 then return true end
 
-	local StartPos = HRP.Position
-	local Distance = (TargetPosition - StartPos).Magnitude
-	local Duration = math.clamp(Distance / FLY_SPEED, 0.3, 3)
-	local StartTime = tick()
+	VizPoint(target, Color3.fromRGB(255,80,80))
+	VizBeam(start, target, Color3.fromRGB(255,150,150))
 
-	local Connection
-	Connection = Services.RunService.RenderStepped:Connect(function()
-		local T = math.clamp((tick() - StartTime) / Duration, 0, 1)
-		-- Плавное движение (ease in-out)
-		local Alpha = T < 0.5 and 2 * T * T or 1 - (-2 * T + 2) ^ 2 / 2
-		local NewPos = StartPos:Lerp(TargetPosition, Alpha)
+	local dur = math.clamp(dist / FLY_SPEED, 0.15, 2.5)
+	local t0 = tick()
+	local done = false
 
-		if HRP.Parent then
-			HRP.CFrame = CFrame.new(NewPos)
-			HRP.Velocity = Vector3.zero
+	local conn
+	conn = Services.RunService.RenderStepped:Connect(function()
+		local t = math.clamp((tick() - t0) / dur, 0, 1)
+		local a = t < 0.5 and 2*t*t or 1 - (-2*t+2)^2/2
+		if hrp.Parent then
+			hrp.CFrame = CFrame.new(start:Lerp(target, a))
+			hrp.AssemblyLinearVelocity = Vector3.zero
 		end
-
-		if T >= 1 then
-			Connection:Disconnect()
+		if t >= 1 then
+			done = true
+			conn:Disconnect()
 		end
 	end)
 
-	-- Ждём прибытия
-	local Timeout = Duration + 2
-	while Timeout > 0 do
-		if (HRP.Position - TargetPosition).Magnitude < 4 then break end
-		task.wait(0.05)
-		Timeout -= 0.05
+	local timeout = dur + 2
+	while not done and timeout > 0 do
+		task.wait(0.03)
+		timeout -= 0.03
 	end
-	task.wait(0.1)
-end
-
--- ============================================================
--- ПОИСК КРАТЧАЙШЕГО ПУТИ К ЦЕЛИ (учёт стен / мебели)
--- ============================================================
--- Простая логика: если прямой путь пересекает препятствие — делаем обходную точку.
-local function FindShortestPath(FromPos, ToPos, Room)
-	local RayParams = RaycastParams.new()
-	RayParams.FilterType = Enum.RaycastFilterType.Exclude
-	RayParams.FilterDescendantsInstances = {LocalPlayer.Character, VizFolder}
-
-	local Direction = ToPos - FromPos
-	local Result = Services.Workspace:Raycast(FromPos, Direction, RayParams)
-
-	if not Result then
-		-- Прямой путь свободен
-		return {FromPos, ToPos}
-	end
-
-	-- Обход препятствия: ставим промежуточную точку сбоку
-	local ObstaclePos = Result.Position
-	local Perpendicular = Direction.Unit:Cross(Vector3.yAxis).Unit * 8
-
-	local WaypointA = ObstaclePos + Perpendicular
-	local WaypointB = ObstaclePos - Perpendicular
-
-	-- Выбираем точку ближе к цели
-	local BestWaypoint = (WaypointA - ToPos).Magnitude < (WaypointB - ToPos).Magnitude and WaypointA or WaypointB
-
-	-- Поднимаем немного вверх, чтобы не застрять
-	BestWaypoint = BestWaypoint + Vector3.new(0, 2, 0)
-
-	return {FromPos, BestWaypoint, ToPos}
-end
-
-local function FlyPath(PathPoints)
-	for i = 1, #PathPoints - 1 do
-		FlyToPosition(PathPoints[i + 1])
-	end
-end
-
--- ============================================================
--- ОТКРЫТИЕ ДВЕРИ (с поиском ключа и облётом)
--- ============================================================
-local function OpenDoorWithPath(RoomIndex)
-	local Room = CurrentRooms:FindFirstChild(tostring(RoomIndex))
-	if not Room then
-		SendCaption("Room " .. RoomIndex .. " not found, waiting...")
-		local Timeout = 15
-		while not CurrentRooms:FindFirstChild(tostring(RoomIndex)) and Timeout > 0 do
-			task.wait(0.5)
-			Timeout -= 0.5
-		end
-		Room = CurrentRooms:FindFirstChild(tostring(RoomIndex))
-		if not Room then return false end
-	end
-
-	local Door = Room:FindFirstChild("Door")
-	if not Door then return false end
-
-	local HRP = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-	if not HRP then return false end
-
-	-- ---- Если есть замок ----
-	if Door:FindFirstChild("Lock") then
-		HighlightObject(Door.Lock, Color3.fromRGB(255, 50, 50))
-
-		local Key = Room:FindFirstChild("KeyObtain", true)
-
-		if Key and Key:FindFirstChild("Hitbox") then
-			-- 1) Летим к ключу по кратчайшему пути
-			SendCaption("Flying to key (room " .. RoomIndex .. ")...")
-			HighlightObject(Key, Color3.fromRGB(255, 220, 0))
-
-			local PathToKey = FindShortestPath(HRP.Position, Key.Hitbox.Position, Room)
-			FlyPath(PathToKey)
-
-			-- 2) Берём ключ
-			local Prompt = Key:FindFirstChild("ModulePrompt", true)
-			if Prompt then
-				fireproximityprompt(Prompt)
-				task.wait(0.3)
-			end
-		end
-
-		-- 3) Летим к замку и открываем
-		SendCaption("Flying to lock (room " .. RoomIndex .. ")...")
-		if Door.Lock.CanCollide then Door.Lock.CanCollide = false end
-
-		local PathToLock = FindShortestPath(HRP.Position, Door.Lock.Position, Room)
-		FlyPath(PathToLock)
-
-		local UnlockPrompt = Door:FindFirstChild("UnlockPrompt", true)
-		if UnlockPrompt then
-			fireproximityprompt(UnlockPrompt)
-			task.wait(0.3)
-		end
-	else
-		-- ---- Простая дверь (рычаг / кнопка) ----
-		local Switch = Room:FindFirstChild("Lever", true) or Room:FindFirstChild("Button", true)
-		if Switch then
-			HighlightObject(Switch, Color3.fromRGB(0, 255, 200))
-			SendCaption("Flying to switch (room " .. RoomIndex .. ")...")
-			local Path = FindShortestPath(HRP.Position, Switch.Position, Room)
-			FlyPath(Path)
-			local Prompt = Switch:FindFirstChildWhichIsA("ProximityPrompt", true)
-			if Prompt then fireproximityprompt(Prompt) end
-		else
-			HighlightObject(Door, Color3.fromRGB(0, 255, 200))
-			SendCaption("Flying to door (room " .. RoomIndex .. ")...")
-			local Path = FindShortestPath(HRP.Position, Door.Position, Room)
-			FlyPath(Path)
-		end
-	end
-
+	if conn.Connected then conn:Disconnect() end
 	return true
 end
 
 -- ============================================================
--- ЛОББИ / ПЕРЕХОД МЕЖДУ ПЛЕЙСАМИ
+-- A* ПО СЕТКЕ (реальный поиск кратчайшего пути)
+-- ============================================================
+local function makeGridKey(gx, gy, gz) return gx..":"..gy..":"..gz end
+
+-- Проверка проходимости клетки рейкастами по 3 осям
+local function isFree(pos, rayParams)
+	-- Проверяем, что в точке нет препятствия (сфера радиусом 2)
+	local checks = {
+		Vector3.new(0,0,0),
+		Vector3.new(2,0,0), Vector3.new(-2,0,0),
+		Vector3.new(0,2,0), Vector3.new(0,-2,0),
+		Vector3.new(0,0,2), Vector3.new(0,0,-2),
+	}
+	for _, off in ipairs(checks) do
+		local r = Services.Workspace:Spherecast(pos, 1.5, off, rayParams)
+		if r then return false end
+	end
+	return true
+end
+
+local function AStar(startPos, goalPos, rayParams)
+	local sx, sy, sz = startPos.X, startPos.Y, startPos.Z
+	local gx, gy, gz = goalPos.X, goalPos.Y, goalPos.Z
+
+	local function snap(v) return math.floor(v / GRID_STEP) * GRID_STEP end
+	sx, sy, sz = snap(sx), snap(sy), snap(sz)
+	gx, gy, gz = snap(gx), snap(gy), snap(gz)
+
+	local startKey = makeGridKey(sx, sy, sz)
+	local goalKey  = makeGridKey(gx, gy, gz)
+
+	local function h(x,y,z) return (Vector3.new(x,y,z) - Vector3.new(gx,gy,gz)).Magnitude end
+
+	local open = {}
+	local openSet = {}
+	local came = {}
+	local gScore = {}
+	local fScore = {}
+
+	table.insert(open, {x=sx,y=sy,z=sz, key=startKey})
+	openSet[startKey] = true
+	gScore[startKey] = 0
+	fScore[startKey] = h(sx,sy,sz)
+
+	-- 26 направлений (соседи по 3D-сетке)
+	local dirs = {}
+	for dx=-1,1 do for dy=-1,1 do for dz=-1,1 do
+		if dx~=0 or dy~=0 or dz~=0 then
+			table.insert(dirs, {dx*GRID_STEP, dy*GRID_STEP, dz*GRID_STEP})
+		end
+	end end end
+
+	local maxIter = 2000
+	local iter = 0
+
+	while #open > 0 and iter < maxIter do
+		iter += 1
+
+		-- Берём узел с наименьшим fScore
+		local bestIdx, bestF = 1, math.huge
+		for i, node in ipairs(open) do
+			local f = fScore[node.key] or math.huge
+			if f < bestF then bestF = f; bestIdx = i end
+		end
+		local current = table.remove(open, bestIdx)
+		openSet[current.key] = nil
+
+		if current.key == goalKey then
+			-- Восстанавливаем путь
+			local path = {}
+			local k = current.key
+			while k do
+				local x,y,z = k:match("([^:]+):([^:]+):([^:]+)")
+				table.insert(path, 1, Vector3.new(tonumber(x), tonumber(y), tonumber(z)))
+				k = came[k]
+			end
+			return path
+		end
+
+		for _, d in ipairs(dirs) do
+			local nx, ny, nz = current.x + d[1], current.y + d[2], current.z + d[3]
+			local nkey = makeGridKey(nx,ny,nz)
+			local npos = Vector3.new(nx,ny,nz)
+
+			-- Ограничение по дистанции
+			if (npos - startPos).Magnitude > MAX_GRID_DIST then continue end
+
+			-- Проверка проходимости (только если клетка ещё не в пути)
+			if not gScore[nkey] then
+				if not isFree(npos, rayParams) then continue end
+			end
+
+			local stepCost = d[1]^2 + d[2]^2 + d[3]^2
+			local tentative = (gScore[current.key] or math.huge) + math.sqrt(stepCost)
+
+			if tentative < (gScore[nkey] or math.huge) then
+				came[nkey] = current.key
+				gScore[nkey] = tentative
+				fScore[nkey] = tentative + h(nx,ny,nz)
+
+				if not openSet[nkey] then
+					table.insert(open, {x=nx,y=ny,z=nz, key=nkey})
+					openSet[nkey] = true
+				end
+			end
+		end
+	end
+
+	-- Если путь не найден — возвращаем прямую с обходом
+	return {startPos, goalPos}
+end
+
+-- ============================================================
+-- ПОЛЁТ ПО A*-ПУТИ
+-- ============================================================
+local function FlyPathTo(target)
+	local char = LP.Character
+	if not char then return false end
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	if not hrp then return false end
+
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	rayParams.FilterDescendantsInstances = {char, Viz}
+
+	local path = AStar(hrp.Position, target, rayParams)
+
+	-- Визуализируем весь путь
+	for i = 1, #path - 1 do
+		VizPoint(path[i], Color3.fromRGB(0,255,200))
+		VizBeam(path[i], path[i+1], Color3.fromRGB(0,200,255))
+	end
+
+	-- Летим по точкам
+	for i = 2, #path do
+		if not FlyTo(path[i]) then return false end
+	end
+	return true
+end
+
+-- ============================================================
+-- ОТКРЫТИЕ ДВЕРИ (с ключом и A*)
+-- ============================================================
+local function OpenRoom(RoomIndex)
+	local room = CR:FindFirstChild(tostring(RoomIndex))
+	if not room then
+		Caption("Room "..RoomIndex.." not found, waiting...")
+		local t = 15
+		while not CR:FindFirstChild(tostring(RoomIndex)) and t > 0 do
+			task.wait(0.5); t -= 0.5
+		end
+		room = CR:FindFirstChild(tostring(RoomIndex))
+		if not room then return false end
+	end
+
+	local door = room:FindFirstChild("Door")
+	if not door then return false end
+
+	-- ---- Замок + ключ ----
+	if door:FindFirstChild("Lock") then
+		VizBox(door.Lock, Color3.fromRGB(255,50,50))
+
+		local key = room:FindFirstChild("KeyObtain", true)
+		if key and key:FindFirstChild("Hitbox") then
+			Caption("Room "..RoomIndex..": flying to KEY...")
+			VizBox(key, Color3.fromRGB(255,220,0))
+			FlyPathTo(key.Hitbox.Position)
+
+			local prompt = key:FindFirstChild("ModulePrompt", true)
+			if prompt then
+				fireproximityprompt(prompt)
+				task.wait(0.3)
+			end
+		end
+
+		Caption("Room "..RoomIndex..": flying to LOCK...")
+		if door.Lock.CanCollide then door.Lock.CanCollide = false end
+		FlyPathTo(door.Lock.Position)
+
+		local unlock = door:FindFirstChild("UnlockPrompt", true)
+		if unlock then
+			fireproximityprompt(unlock)
+			task.wait(0.3)
+		end
+	else
+		-- ---- Простая дверь (рычаг/кнопка) ----
+		local sw = room:FindFirstChild("Lever", true) or room:FindFirstChild("Button", true)
+		if sw then
+			VizBox(sw, Color3.fromRGB(0,255,200))
+			Caption("Room "..RoomIndex..": flying to SWITCH...")
+			FlyPathTo(sw.Position)
+			local p = sw:FindFirstChildWhichIsA("ProximityPrompt", true)
+			if p then fireproximityprompt(p) end
+		else
+			VizBox(door, Color3.fromRGB(0,255,200))
+			Caption("Room "..RoomIndex..": flying to DOOR...")
+			FlyPathTo(door.Position)
+		end
+	end
+	return true
+end
+
+-- ============================================================
+-- ЛОББИ / ПЕРЕХОДЫ
 -- ============================================================
 if game.PlaceId == 6516141723 then
-	SendCaption("Joining a run...")
+	Caption("Joining a run...")
 	QueueTeleport(TeleportCode)
-	RemotesFolder.CreateElevator:FireServer({
-		Mods = {}, Settings = {}, Destination = "Hotel", FriendsOnly = false, MaxPlayers = "1"
-	})
+	RF.CreateElevator:FireServer({Mods={},Settings={},Destination="Hotel",FriendsOnly=false,MaxPlayers="1"})
 	return
 end
 
-if GameData and GameData.Floor.Value ~= "Hotel" then
+if GD and GD.Floor.Value ~= "Hotel" then
 	QueueTeleport([==[
-		local RemotesFolder = game:GetService("ReplicatedStorage").RemotesFolder
-		local QueueTeleport = queue_on_teleport or queueonteleport
-		QueueTeleport([=[loadstring(game:HttpGet("https://raw.githubusercontent.com/sodjrhjso3938/Test-doors/refs/heads/main/Farm.luau"))()]=])
-		RemotesFolder.CreateElevator:FireServer({Mods={}, Settings={}, Destination="Hotel", FriendsOnly=false, MaxPlayers="1"})
+		local RF=game:GetService("ReplicatedStorage").RemotesFolder
+		local Q=queue_on_teleport or queueonteleport
+		Q([=[loadstring(game:HttpGet("https://raw.githubusercontent.com/sodjrhjso3938/Test-doors/refs/heads/main/Farm.luau"))()]=])
+		RF.CreateElevator:FireServer({Mods={},Settings={},Destination="Hotel",FriendsOnly=false,MaxPlayers="1"})
 	]==])
-	RemotesFolder.Lobby:FireServer()
+	RF.Lobby:FireServer()
 	return
 end
 
 if game.PlaceId ~= 6839171747 then
 	QueueTeleport([==[
-		local RemotesFolder = game:GetService("ReplicatedStorage").RemotesFolder
-		local QueueTeleport = queue_on_teleport or queueonteleport
-		QueueTeleport([=[loadstring(game:HttpGet("https://raw.githubusercontent.com/sodjrhjso3938/Test-doors/refs/heads/main/Farm.luau"))()]=])
-		RemotesFolder.CreateElevator:FireServer({Mods={}, Settings={}, Destination="Hotel", FriendsOnly=false, MaxPlayers="1"})
+		local RF=game:GetService("ReplicatedStorage").RemotesFolder
+		local Q=queue_on_teleport or queueonteleport
+		Q([=[loadstring(game:HttpGet("https://raw.githubusercontent.com/sodjrhjso3938/Test-doors/refs/heads/main/Farm.luau"))()]=])
+		RF.CreateElevator:FireServer({Mods={},Settings={},Destination="Hotel",FriendsOnly=false,MaxPlayers="1"})
 	]==])
 	Services.TeleportService:Teleport(6516141723)
 	return
 end
 
-if #CurrentRooms:GetChildren() > 1 or LocalPlayer.Character then
-	SendCaption("Run already started, rejoining...")
+if #CR:GetChildren() > 1 or LP.Character then
+	Caption("Run started, rejoining...")
 	QueueTeleport(TeleportCode)
-	RemotesFolder.PlayAgain:FireServer()
+	RF.PlayAgain:FireServer()
 	return
 end
 
-while #CurrentRooms:GetChildren() < 1 or not LocalPlayer.Character do
-	task.wait(1)
-end
+while #CR:GetChildren() < 1 or not LP.Character do task.wait(1) end
 
--- Пропускаем магазин
-local MainUI = LocalPlayer.PlayerGui:WaitForChild("MainUI", 9e9)
+local MainUI = LP.PlayerGui:WaitForChild("MainUI", 9e9)
 if MainUI:FindFirstChild("ItemShop") then
 	MainUI.ItemShop.Visible = false
-	RemotesFolder.PreRunShop:FireServer({}, true)
+	RF.PreRunShop:FireServer({}, true)
 end
 
 task.wait(1)
 fireproximityprompt(Services.Workspace:FindFirstChild("SkipPrompt", true))
 Services.Workspace:FindFirstChild("Luggage_Cart_Crouch", true):Destroy()
 
--- Убираем коллизию у растений в первой комнате
-for _, Object in pairs(CurrentRooms["0"].Assets:GetChildren()) do
-	if Object.Name == "Potted_Plant" then
-		Object.Collision.CanCollide = false
-	end
+for _, o in pairs(CR["0"].Assets:GetChildren()) do
+	if o.Name == "Potted_Plant" then o.Collision.CanCollide = false end
 end
 
 -- ============================================================
--- ОСНОВНОЙ ЦИКЛ: ЛЕТИМ ДО 5-Й ДВЕРИ
+-- ГЛАВНЫЙ ЦИКЛ
 -- ============================================================
-SendCaption("Starting flight to door " .. TARGET_DOOR .. "...")
+Caption("Starting flight to door "..TARGET_DOOR.."...")
+local targetRoom = TARGET_DOOR - 1
 
--- Комната 0 = дверь 1, комната 4 = дверь 5
-local TARGET_ROOM_INDEX = TARGET_DOOR - 1
-
-for RoomIndex = 0, TARGET_ROOM_INDEX do
-	-- Ждём, пока LatestRoom подтвердит, что мы в нужной комнате
-	local Timeout = 30
-	while LatestRoom and LatestRoom.Value < RoomIndex and Timeout > 0 do
-		task.wait(0.3)
-		Timeout -= 0.3
+for i = 0, targetRoom do
+	local t = 30
+	while LatestRoom and LatestRoom.Value < i and t > 0 do
+		task.wait(0.3); t -= 0.3
 	end
-
-	SendCaption("Door " .. (RoomIndex + 1) .. "/" .. TARGET_DOOR .. " - opening...")
-	OpenDoorWithPath(RoomIndex)
-	task.wait(0.8)
+	Caption("Door "..(i+1).."/"..TARGET_DOOR.." - opening...")
+	OpenRoom(i)
+	task.wait(0.6)
 end
 
--- ============================================================
--- СМЕРТЬ НА 5-Й ДВЕРИ
--- ============================================================
-SendCaption("Reached door " .. TARGET_DOOR .. "! Dying now...")
+Caption("Reached door "..TARGET_DOOR.."! Dying...")
 task.wait(2)
 
 if replicatesignal then
-	replicatesignal(LocalPlayer.Kill)
+	replicatesignal(LP.Kill)
 else
-	SendCaption("Waiting ~20 sec to die from drowning...")
-	RemotesFolder.Underwater:FireServer(true)
+	Caption("Waiting ~20s (drowning)...")
+	RF.Underwater:FireServer(true)
 end
 
-LocalPlayer:GetAttributeChangedSignal("Alive"):Wait()
-SendCaption("Died at door " .. TARGET_DOOR .. "! Rejoining...")
-
-RemotesFolder.PlayAgain:FireServer()
-QueueTeleport(TeleportCode)
+LP:GetAttributeChangedSignal("Alive"):Wait()
+Caption("Died at door "..TARGET_DOOR.."! Rejoining...")
+RF.PlayAgain:FireServer()
+QueueTeleport(TeleportCode) ф
