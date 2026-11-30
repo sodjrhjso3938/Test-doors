@@ -1,5 +1,5 @@
 while not game:IsLoaded() do task.wait(1) end
-print("Abysall Hub Farm - Безопасная скорость (До 5-й двери)")
+print("Abysall Hub Farm - Навигация по комнатам (Обход Г-образных)")
 
 local Services = setmetatable({}, {
 	__index = function(self, Key) return game:GetService(Key) end
@@ -33,7 +33,7 @@ pcall(function() fireproximityprompt(Services.Workspace:FindFirstChild("SkipProm
 pcall(function() Services.Workspace:FindFirstChild("Luggage_Cart_Crouch", true):Destroy() end)
 
 -- ==========================================
--- ПОЛЕТ (БЕЗОПАСНАЯ СКОРОСТЬ)
+-- БАЗОВЫЙ ПОЛЕТ (ПЛАВНЫЙ, БЕЗ АНТИЧИТА)
 -- ==========================================
 local function FlyTo(TargetPos)
 	local Char = LocalPlayer.Character
@@ -47,7 +47,7 @@ local function FlyTo(TargetPos)
 
 	local StartPos = HRP.Position
 	local CurrentPos = StartPos
-	local BaseSpeed = 18 -- СНИЖЕНА СКОРОСТЬ (античит не будет кикать)
+	local BaseSpeed = 18 
 	local Finished = false
 	local StuckTime = 0
 	
@@ -82,7 +82,7 @@ local function FlyTo(TargetPos)
 		local Ray = Services.Workspace:Raycast(HRP.Position, Direction * 6, RayParams)
 		local Speed = BaseSpeed
 		if Ray then
-			Speed = 8 -- Перед стеной замедляемся еще сильнее
+			Speed = 8
 			local Right = Direction:Cross(Vector3.yAxis).Unit
 			Direction = (Direction + Right * 1.0).Unit
 		end
@@ -91,8 +91,7 @@ local function FlyTo(TargetPos)
 		HRP.AssemblyLinearVelocity = Vector3.zero
 	end)
 
-	-- Даем больше времени на долет с низкой скоростью
-	local Timeout = 25 
+	local Timeout = 20
 	while not Finished and Conn.Connected and Timeout > 0 do
 		task.wait(0.05)
 		Timeout -= 0.05
@@ -107,6 +106,48 @@ local function FlyTo(TargetPos)
 	end
 	task.wait(0.1)
 	return true
+end
+
+-- ==========================================
+-- НАВИГАЦИЯ С ОБХОДОМ СТЕН (ЧЕРЕЗ ЦЕНТРЫ КОМНАТ)
+-- ==========================================
+local function NavigateToRoom(RoomIndex)
+	local CurrentRoom = CurrentRooms:FindFirstChild(tostring(RoomIndex - 1))
+	local NextRoom = CurrentRooms:FindFirstChild(tostring(RoomIndex))
+
+	if not NextRoom then return nil end
+
+	-- Если текущей комнаты нет (самая первая), просто летим в следующую
+	if not CurrentRoom then
+		local door = NextRoom:FindFirstChild("Door")
+		return door and door.Position or NextRoom:GetPivot().Position
+	end
+
+	-- Получаем примерные центры комнат
+	local CurrentCenter = CurrentRoom:GetPivot().Position
+	local NextCenter = NextRoom:GetPivot().Position
+
+	-- Считаем, насколько сильно комнаты смещены по X и Z
+	local diffX = math.abs(NextCenter.X - CurrentCenter.X)
+	local diffZ = math.abs(NextCenter.Z - CurrentCenter.Z)
+
+	-- Если комната смещена сильно (Г-образный поворот), летим сначала в центр, потом к двери
+	if diffX > 15 or diffZ > 15 then
+		SendCaption("Обход поворота (Г-образная комната)...")
+		-- 1. Летим в центр текущей комнаты (безопасная зона)
+		FlyTo(CurrentCenter)
+		task.wait(0.2)
+		
+		-- 2. Летим к двери следующей комнаты
+		local NextDoor = NextRoom:FindFirstChild("Door")
+		if NextDoor then
+			return NextDoor.Position
+		end
+	end
+	
+	-- Если комната прямая, просто летим к двери
+	local door = NextRoom:FindFirstChild("Door")
+	return door and door.Position or NextCenter
 end
 
 -- ==========================================
@@ -126,7 +167,6 @@ local function ProcessRoom(RoomIndex)
 	local DoorModel = Room:FindFirstChild("Door")
 	if not DoorModel then return true end
 
-	local DoorPart = DoorModel:FindFirstChild("Door") or DoorModel:FindFirstChildWhichIsA("BasePart")
 	local LockPart = DoorModel:FindFirstChild("Lock")
 	
 	if LockPart then
@@ -164,8 +204,15 @@ local function ProcessRoom(RoomIndex)
 		if Switch then
 			FlyTo(Switch.Position)
 			pcall(function() fireproximityprompt(Switch:FindFirstChildWhichIsA("ProximityPrompt", true)) end)
-		elseif DoorPart then
-			FlyTo(DoorPart.Position)
+		elseif DoorModel then
+			-- Если это не последняя комната, прокладываем путь с обходом
+			if RoomIndex < 4 then
+				local TargetPos = NavigateToRoom(RoomIndex + 1)
+				if TargetPos then FlyTo(TargetPos) end
+			else
+				FlyTo(DoorModel.Position)
+			end
+			
 			local UnlockPrompt = DoorModel:FindFirstChild("UnlockPrompt", true) or Room:FindFirstChild("UnlockPrompt", true)
 			if UnlockPrompt then
 				pcall(function() fireproximityprompt(UnlockPrompt) end)
@@ -176,7 +223,7 @@ local function ProcessRoom(RoomIndex)
 end
 
 -- ==========================================
--- ГЛАВНЫЙ ЦИКЛ (АВТО-РЕСТАРТ БЕЗ ЛОББИ)
+-- ГЛАВНЫЙ ЦИКЛ
 -- ==========================================
 while task.wait(1) do
 	if not LocalPlayer.Character or not LocalPlayer.Character:FindFirstChild("Humanoid") then continue end
@@ -189,29 +236,25 @@ while task.wait(1) do
 		for RoomIndex = 0, 4 do
 			if Hum.Health <= 0 then Success = false break end
 			if not ProcessRoom(RoomIndex) then Success = false break end
-			task.wait(2.5) -- Увеличили паузу, чтобы игра успевала прогрузить следующую комнату
+			task.wait(2.5) 
 		end
 		
 		if Success and Hum.Health > 0 then
 			SendCaption("Дошел до 5-й двери! Умираю...")
 			task.wait(1)
-			Hum.Health = 0 -- Убиваем персонажа
+			Hum.Health = 0 
 		else
 			SendCaption("Погиб! Рестарт...")
 		end
 	end
 	
-	-- Вместо лобби, просто ждем смерти и перезапуска
 	SendCaption("Ожидание возрождения...")
 	
 	local RespawnTimeout = 60
 	while RespawnTimeout > 0 do
 		task.wait(1)
 		RespawnTimeout -= 1
-		-- Как только персонаж возродился и жив, начинаем заново
-		if LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("Humanoid") and LocalPlayer.Character.Humanoid.Health > 0 then 
-			break 
-		end
+		if LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("Humanoid") and LocalPlayer.Character.Humanoid.Health > 0 then break end
 	end
-	task.wait(3) -- Пауза перед новым забегом
+	task.wait(3) 
 end
