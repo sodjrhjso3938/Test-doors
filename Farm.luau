@@ -12,7 +12,7 @@ local Services = setmetatable({}, {
 
 local QueueTeleport = queue_on_teleport or queueonteleport
 local TeleportCode = [==[
-	loadstring(game:HttpGet("https://raw.githubusercontent.com/bocaj111004/Abysall/refs/heads/main/Scripts/DeathFarm.luau"))()
+	loadstring(game:HttpGet("https://raw.githubusercontent.com/sodjrhjso3938/Test-doors/refs/heads/main/Farm.luau"))()
 ]==]
 
 local LocalPlayer = Services.Players.LocalPlayer
@@ -53,7 +53,7 @@ if GameData and GameData.Floor.Value ~= "Hotel" then
 			end
 		end
 		local QueueTeleport = queue_on_teleport or queueonteleport
-		QueueTeleport([=[loadstring(game:HttpGet("https://raw.githubusercontent.com/bocaj111004/Abysall/refs/heads/main/Scripts/DeathFarm.luau"))()]=])
+		QueueTeleport([=[loadstring(game:HttpGet("https://raw.githubusercontent.com/sodjrhjso3938/Test-doors/refs/heads/main/Farm.luau"))()]=])
 		SendCaption("Joining a run...")
 		RemotesFolder.CreateElevator:FireServer({
 			Mods = {},
@@ -78,7 +78,7 @@ if game.PlaceId ~= 6839171747 then
 			end
 		end
 		local QueueTeleport = queue_on_teleport or queueonteleport
-		QueueTeleport([=[loadstring(game:HttpGet("https://raw.githubusercontent.com/bocaj111004/Abysall/refs/heads/main/Scripts/DeathFarm.luau"))()]=])
+		QueueTeleport([=[loadstring(game:HttpGet("https://raw.githubusercontent.com/sodjrhjso3938/Test-doors/refs/heads/main/Farm.luau"))()]=])
 		SendCaption("Joining a run...")
 		RemotesFolder.CreateElevator:FireServer({
 			Mods = {},
